@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -599,6 +599,153 @@ namespace KKABMX.Core
             ChaControl.UpdateBustGravity();
         }
 
+        // MoreAccessories creates high-numbered slots asynchronously; ABMX's one-shot bind
+        // misses them. Bounded waits driven by the existing coroutines.
+        private const float AccessoryReadyTimeout = 2f;
+        private const float AccessoryRetryTimeout = 8f;
+
+        private IEnumerator WaitForAccessoryObjects()
+        {
+            var accessories = ChaControl.objAccessory;
+            if (accessories == null) yield break;
+
+            var deadline = Time.realtimeSinceStartup + AccessoryReadyTimeout;
+            while (Time.realtimeSinceStartup < deadline)
+            {
+                var allReady = true;
+                var pendingBySlot = new Dictionary<int, List<BoneModifier>>();
+                var coordinates = ((ChaFile)ChaFileControl)?.coordinate;
+                var coord = (int)CurrentCoordinate.Value;
+
+                foreach (var modifier in ModifierDict.Values.SelectMany(x => x))
+                {
+                    if (modifier.BoneLocation < BoneLocation.Accessory || modifier.IsEmpty()) continue;
+                    var slot = (int)modifier.BoneLocation - 10;
+                    if (slot < 0 || slot >= accessories.Length) continue;
+
+                    // An empty slot in the current coordinate will never be instantiated.
+                    if (coordinates != null && coord >= 0 && coord < coordinates.Length)
+                    {
+                        var parts = coordinates[coord]?.accessory?.parts;
+                        if (parts != null && slot < parts.Length && parts[slot].type == 120) continue;
+                    }
+
+                    List<BoneModifier> pending;
+                    if (!pendingBySlot.TryGetValue(slot, out pending))
+                        pendingBySlot[slot] = pending = new List<BoneModifier>();
+                    pending.Add(modifier);
+                }
+
+                foreach (var entry in pendingBySlot)
+                {
+                    var root = accessories[entry.Key];
+                    if (root == null)
+                    {
+                        allReady = false;
+                        break;
+                    }
+                    var transforms = root.GetComponentsInChildren<Transform>(true);
+                    // MoreAccessories' empty placeholder has only 4 transforms.
+                    if (transforms.Length <= 4)
+                    {
+                        allReady = false;
+                        break;
+                    }
+                    // A slot can already have several transforms while the staggered bones
+                    // are still being built. Wait for the exact bone each modifier needs.
+                    foreach (var modifier in entry.Value)
+                    {
+                        if (!HasTransformNamed(transforms, modifier.BoneName))
+                        {
+                            allReady = false;
+                            break;
+                        }
+                    }
+                    if (!allReady) break;
+                }
+
+                if (allReady) yield break;
+                yield return CoroutineUtils.WaitForEndOfFrame;
+            }
+        }
+
+        private static bool HasTransformNamed(Transform[] transforms, string name)
+        {
+            if (name == null) return false;
+            for (var i = 0; i < transforms.Length; i++)
+                if (transforms[i].name == name) return true;
+            return false;
+        }
+
+        /// <summary>Rebind unbound accessory modifiers whose bone is now present.</summary>
+        public void RebindReadyAccessoryModifiers()
+        {
+            var accessories = ChaControl.objAccessory;
+            if (accessories == null || BoneSearcher == null) return;
+
+            foreach (var modifier in ModifierDict.Values.SelectMany(x => x))
+            {
+                if (modifier.BoneLocation < BoneLocation.Accessory || modifier.IsEmpty()) continue;
+                if (modifier.BoneTransform != null) continue;
+
+                var slot = (int)modifier.BoneLocation - 10;
+                if (slot < 0 || slot >= accessories.Length) continue;
+                var root = accessories[slot];
+                if (root == null) continue;
+
+                // Skip MoreAccessories' empty placeholder (only 4 transforms).
+                var transforms = root.GetComponentsInChildren<Transform>(true);
+                if (transforms.Length <= 4) continue;
+                // Don't hammer AssignBone for bones that genuinely don't exist in this slot
+                // (stale leftover data). Each miss rebuilds the whole bone dictionary.
+                if (!HasTransformNamed(transforms, modifier.BoneName)) continue;
+
+                // Let ABMX itself resolve the bone; it sets BoneTransform and DynamicBone.
+                BoneSearcher.AssignBone(modifier);
+                if (modifier.BoneTransform == null) continue;
+
+                var dynamicBone = modifier.DynamicBone;
+                var wasEnabled = dynamicBone != null && dynamicBone.enabled;
+                if (wasEnabled) dynamicBone.enabled = false;
+                try { modifier.CollectBaseline(); }
+                finally { if (wasEnabled && dynamicBone != null) dynamicBone.enabled = true; }
+
+                KKABMX_Core.Logger.LogInfo($"[ABMX] rebound [{modifier.BoneName}] in location [{modifier.BoneLocation}]");
+            }
+        }
+
+        /// <summary>Bounded retry covering all ModifiersFillInTransforms call paths.</summary>
+        private IEnumerator EnsureAccessoryBindings()
+        {
+            var deadline = Time.realtimeSinceStartup + AccessoryRetryTimeout;
+            var loggedStart = false;
+            while (Time.realtimeSinceStartup < deadline)
+            {
+                var accessories = ChaControl.objAccessory;
+                if (accessories == null) yield break;
+
+                var unbound = 0;
+                foreach (var modifier in ModifierDict.Values.SelectMany(x => x))
+                {
+                    if (modifier.BoneLocation < BoneLocation.Accessory || modifier.IsEmpty()) continue;
+                    if (modifier.BoneTransform != null) continue;
+                    unbound++; // Include slots whose object is still null - that's what we wait for.
+                }
+
+                if (unbound == 0) yield break;
+                if (!loggedStart)
+                {
+                    loggedStart = true;
+                    KKABMX_Core.Logger.LogInfo($"[ABMX] accessory binding retry started: {unbound} unbound modifier(s)");
+                }
+                RebindReadyAccessoryModifiers();
+                yield return CoroutineUtils.WaitForEndOfFrame;
+            }
+
+            if (loggedStart)
+                KKABMX_Core.Logger.LogWarning("[ABMX] accessory binding retry ended with unbound modifiers still present");
+        }
+
         private IEnumerator OnDataChangedCo()
         {
             CleanEmptyModifiers();
@@ -607,7 +754,11 @@ namespace KKABMX.Core
             do yield return CoroutineUtils.WaitForEndOfFrame;
             while (ChaControl.animBody == null);
 
+            yield return WaitForAccessoryObjects();
+
             ModifiersFillInTransforms();
+
+            StartCoroutine(EnsureAccessoryBindings());
 
             MakeModifiersBackup();
 
@@ -626,6 +777,9 @@ namespace KKABMX.Core
         {
             do yield return CoroutineUtils.WaitForEndOfFrame;
             while (ChaControl.animBody == null);
+
+            // don't measure baselines while an accessory slot is still being built.
+            yield return WaitForAccessoryObjects();
 
             if (ModifierDict.Count == 0)
             {

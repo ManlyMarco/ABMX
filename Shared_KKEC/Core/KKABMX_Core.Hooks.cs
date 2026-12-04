@@ -120,6 +120,17 @@ namespace KKABMX.Core
                 }
             }
 
+            // Patch the coroutine that creates accessories so ABMX can rebind modifiers
+            // whose bones did not exist during the initial one-shot binding pass.
+            [HarmonyPostfix, HarmonyPatch(typeof(ChaControl), "ChangeAccessoryAsync", MethodType.Enumerator)]
+            private static void OnAccessoryChanged(object __instance, bool __result)
+            {
+                if (!__result) return; // MoveNext false = coroutine finished
+                var ownerField = __instance?.GetType().GetField("$this", AccessTools.all);
+                var controller = (ownerField?.GetValue(__instance) as ChaControl)?.GetComponent<BoneController>();
+                if (controller != null) controller.RebindReadyAccessoryModifiers();
+            }
+
             private static class UncensorSelectorSupport
             {
                 public static void InstallHooks(Harmony hi)
