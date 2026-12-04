@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
@@ -250,9 +250,12 @@ namespace KKABMX.Core
 
             var currentCoord = CurrentCoordinate.Value;
 
-            // Clear previous data for this coordinate from coord specific modifiers
-            foreach (var modifier in ModifierDict.SelectMany(x => x.Value).Where(x => x.IsCoordinateSpecific()))
-                modifier.GetModifier(currentCoord)?.Clear();
+            if (!KKABMX_Core.KeepCoordinateCardValues.Value)
+            {
+                // Stock behavior: clear this coordinate's values from character card
+                foreach (var modifier in ModifierDict.Values.SelectMany(x => x).Where(x => x.IsCoordinateSpecific()))
+                    modifier.GetModifier(currentCoord)?.Clear();
+            }
 
             var data = GetCoordinateExtendedData(coordinate);
             var modifiers = ReadCoordModifiers(data);
@@ -262,6 +265,10 @@ namespace KKABMX.Core
                 if (modifierData == null)
                 {
                     KKABMX_Core.Logger.LogWarning($"Invalid CoordinateModifiers in modifier for {modifier.BoneName} - the modifier will be ignored");
+                }
+                else if (modifierData.IsEmpty() && KKABMX_Core.KeepCoordinateCardValues.Value)
+                {
+                    continue;
                 }
                 else
                 {
@@ -607,7 +614,9 @@ namespace KKABMX.Core
             do yield return CoroutineUtils.WaitForEndOfFrame;
             while (ChaControl.animBody == null);
 
+
             ModifiersFillInTransforms();
+
 
             MakeModifiersBackup();
 
@@ -626,6 +635,8 @@ namespace KKABMX.Core
         {
             do yield return CoroutineUtils.WaitForEndOfFrame;
             while (ChaControl.animBody == null);
+
+            // don't measure baselines while an accessory slot is still being built.
 
             if (ModifierDict.Count == 0)
             {
