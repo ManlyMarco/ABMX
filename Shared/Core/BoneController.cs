@@ -328,7 +328,9 @@ namespace KKABMX.Core
         /// <inheritdoc />
         protected override void OnCardBeingSaved(GameMode currentGameMode)
         {
-            var data = SaveModifiers(ModifierDict.SelectMany(x => x.Value), true);
+            // Only clean up modifiers of missing bones in maker, where the character is fully loaded.
+            // Elsewhere the bones might just not exist yet, for example if they are added later by other plugins.
+            var data = SaveModifiers(ModifierDict.SelectMany(x => x.Value), currentGameMode == GameMode.Maker);
             SetExtendedData(data);
 
             MakeModifiersBackup();
