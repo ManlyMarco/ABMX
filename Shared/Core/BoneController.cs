@@ -749,6 +749,7 @@ namespace KKABMX.Core
         private IEnumerator OnDataChangedCo()
         {
             CleanEmptyModifiers();
+            AddMissingCoordinates();
 
             // Needed to let accessories load in
             do yield return CoroutineUtils.WaitForEndOfFrame;
@@ -948,6 +949,22 @@ namespace KKABMX.Core
                 ModifierDict = new SortedDictionary<BoneLocation, List<BoneModifier>>(
                     ModifierDict.SelectMany(x => x.Value).GroupBy(x => x.BoneLocation).ToDictionary(x => x.Key, x => x.ToList()),
                     new BoneLocationComparer());
+        }
+
+        /// <summary>
+        /// Outfits can be added at any time (e.g. by MoreOutfits), but coordinate specific modifiers only have entries for outfits that existed
+        /// when they were created. Without an entry the modifier can't be edited in the new outfit, and the bone keeps its state from the previous one.
+        /// </summary>
+        private void AddMissingCoordinates()
+        {
+#if KK || KKS
+            var coordinateCount = ChaFileControl.coordinate.Length;
+            foreach (var modifier in ModifierDict.SelectMany(x => x.Value))
+            {
+                if (modifier.IsCoordinateSpecific() && modifier.CoordinateModifiers.Length < coordinateCount)
+                    modifier.MakeCoordinateSpecific(coordinateCount);
+            }
+#endif
         }
 
         internal void CleanEmptyModifiers()
