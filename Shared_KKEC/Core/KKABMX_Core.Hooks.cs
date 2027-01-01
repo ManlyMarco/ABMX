@@ -122,7 +122,9 @@ namespace KKABMX.Core
 
             // Patch the coroutine that creates accessories so ABMX can rebind modifiers
             // whose bones did not exist during the initial one-shot binding pass.
-            [HarmonyPostfix, HarmonyPatch(typeof(ChaControl), "ChangeAccessoryAsync", MethodType.Enumerator)]
+            [HarmonyPostfix]
+            [HarmonyPatch(typeof(ChaControl), "ChangeAccessoryAsync", new[] { typeof(bool) })]
+            [HarmonyPatch(MethodType.Enumerator)]
             private static void OnAccessoryChanged(object __instance, bool __result)
             {
                 if (!__result) return; // MoveNext false = coroutine finished
